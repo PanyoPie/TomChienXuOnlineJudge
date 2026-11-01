@@ -1,4 +1,3 @@
-import errno
 import os
 
 from django.core.validators import FileExtensionValidator
@@ -112,7 +111,7 @@ class ProblemData(models.Model):
             if field:
                 try:
                     total_size += field.size
-                except (OSError, IOError, ValueError):
+                except Exception:
                     pass
         self.zipfile_size = total_size
 
@@ -122,11 +121,7 @@ class ProblemData(models.Model):
         super(ProblemData, self).save(*args, **kwargs)
 
     def _update_code(self, original, new):
-        try:
-            problem_data_storage.rename(original, new)
-        except OSError as e:
-            if e.errno != errno.ENOENT:
-                raise
+        problem_data_storage.rename(original, new)
         if self.zipfile:
             self.zipfile.name = _problem_directory_file(new, self.zipfile.name)
         if self.generator:
@@ -160,3 +155,5 @@ class ProblemTestCase(models.Model):
     checker = models.CharField(max_length=10, verbose_name=_('checker'), choices=CHECKERS, blank=True)
     checker_args = models.TextField(verbose_name=_('checker arguments'), blank=True,
                                     help_text=_('Checker arguments as a JSON object.'))
+    batch_dependencies = models.TextField(verbose_name=_('batch dependencies'), blank=True,
+                                          help_text=_('batch dependencies as a comma-separated list of integers'))

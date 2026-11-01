@@ -7,7 +7,8 @@ from django.utils.encoding import smart_str
 from django.views.generic.list import BaseListView
 
 from judge.jinja2.gravatar import gravatar
-from judge.models import Comment, Contest, Organization, Problem, Profile, Tag, TagGroup
+from judge.models import Comment, Contest, Organization, Problem, Profile
+from judge.utils.infinite_paginator import InfinitePaginationMixin
 
 
 def _get_user_queryset(term):
@@ -34,8 +35,9 @@ class Select2CacheControlMixin:
         return response
 
 
-class Select2View(Select2CacheControlMixin, BaseListView):
+class Select2View(Select2CacheControlMixin, InfinitePaginationMixin, BaseListView):
     paginate_by = 20
+    pad_pages = 0
 
     def get(self, request, *args, **kwargs):
         self.request = request
@@ -114,17 +116,6 @@ class OrganizationUserSelect2View(Select2View):
         return obj.username + (f' | {obj.name}' if obj.name else '')
 
 
-class TagGroupSelect2View(Select2View):
-    def get_queryset(self):
-        return TagGroup.objects.filter(code__icontains=self.term, name__icontains=self.term)
-
-
-class TagSelect2View(Select2View):
-    def get_queryset(self):
-        return Tag.objects.filter(code__icontains=self.term, name__icontains=self.term,
-                                  group__code__icontains=self.term, group__name__icontains=self.term)
-
-
 class OrganizationSelect2View(Select2View):
     def get_queryset(self):
         return Organization.objects.filter(name__icontains=self.term)
@@ -173,8 +164,9 @@ class CommentSelect2View(Select2View):
         return Comment.objects.filter(page__icontains=self.term)
 
 
-class UserSearchSelect2View(Select2CacheControlMixin, BaseListView):
+class UserSearchSelect2View(Select2CacheControlMixin, InfinitePaginationMixin, BaseListView):
     paginate_by = 20
+    pad_pages = 0
 
     def get_queryset(self):
         return _get_user_queryset(self.term).filter(is_unlisted=False)

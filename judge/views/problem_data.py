@@ -1,6 +1,7 @@
 import json
 import mimetypes
 import os
+import posixpath
 from itertools import chain
 from zipfile import BadZipfile, ZipFile
 
@@ -10,7 +11,7 @@ from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.exceptions import ValidationError
 from django.forms import BaseModelFormSet, CharField, ChoiceField, HiddenInput, ModelForm, NumberInput, Select, \
-    formset_factory
+    TextInput, formset_factory
 from django.http import Http404, HttpResponse, HttpResponseRedirect
 from django.shortcuts import get_object_or_404, render
 from django.urls import reverse
@@ -66,8 +67,9 @@ class ProblemDataForm(ModelForm):
     checker_type = ChoiceField(choices=CUSTOM_CHECKERS, widget=Select2Widget(attrs={'style': 'width: 200px'}))
 
     def clean_zipfile(self):
-        if hasattr(self, 'zip_valid') and not self.zip_valid:
-            raise ValidationError(_('Your zip file is invalid!'))
+        if hasattr(self, 'zip_valid_err'):
+            err_str = str(self.zip_valid_err)
+            raise ValidationError(_('Your zip file is invalid!') + ' Error: ' + err_str)
         return self.cleaned_data['zipfile']
 
     clean_checker_args = checker_args_cleaner
@@ -99,11 +101,12 @@ class ProblemCaseForm(ModelForm):
         model = ProblemTestCase
         fields = ('order', 'type', 'input_file', 'output_file', 'points',
                   'is_pretest',  # 'output_limit', 'output_prefix',
-                  'checker', 'checker_args', 'generator_args')
+                  'checker', 'checker_args', 'generator_args', 'batch_dependencies')
         widgets = {
             'generator_args': HiddenInput,
             'type': Select(attrs={'style': 'width: 100%'}),
             'points': NumberInput(attrs={'style': 'width: 4em'}),
+            'batch_dependencies': TextInput(attrs={'style': 'width: 8em'}),
             # 'output_prefix': NumberInput(attrs={'style': 'width: 4.5em'}),
             # 'output_limit': NumberInput(attrs={'style': 'width: 6em'}),
             'checker_args': HiddenInput,
@@ -243,15 +246,21 @@ class ProblemDataView(TitleMixin, ProblemManagerMixin):
         return ProblemCaseFormSet(data=self.request.POST if post else None, prefix='cases', valid_files=files,
                                   queryset=ProblemTestCase.objects.filter(dataset_id=self.object.pk).order_by('order'))
 
-    def get_valid_files(self, data, post=False):
+    def get_valid_files(self, data_form, post=False):
+        data = data_form.instance
         try:
             if post and 'problem-data-zipfile-clear' in self.request.POST:
                 return []
             elif post and 'problem-data-zipfile' in self.request.FILES:
-                return ZipFile(self.request.FILES['problem-data-zipfile']).namelist()
+                zipfile = ZipFile(self.request.FILES['problem-data-zipfile'])
+                invalid_file = zipfile.testzip()
+                if invalid_file:
+                    raise BadZipfile(invalid_file)
+                return [f for f in zipfile.namelist() if not f.endswith('/')]
             elif data.zipfile:
-                return ZipFile(data.zipfile.path).namelist()
-        except (BadZipfile, FileNotFoundError):
+                return problem_data_storage.get_problem_metadata(self.object)['files']
+        except Exception as e:  # ZipFile could throw a lot of different errors, using BadZipfile is not enough
+            data_form.zip_valid_err = e
             return []
         return []
 
@@ -259,8 +268,7 @@ class ProblemDataView(TitleMixin, ProblemManagerMixin):
         context = super(ProblemDataView, self).get_context_data(**kwargs)
         if 'data_form' not in context:
             context['data_form'] = self.get_data_form()
-            valid_files = context['valid_files'] = self.get_valid_files(context['data_form'].instance)
-            context['data_form'].zip_valid = valid_files is not False
+            valid_files = context['valid_files'] = self.get_valid_files(context['data_form'])
             context['cases_formset'] = self.get_case_formset(valid_files)
         context['valid_files_json'] = mark_safe(json.dumps(context['valid_files']))
         context['valid_files'] = set(context['valid_files'])
@@ -312,8 +320,7 @@ class ProblemDataView(TitleMixin, ProblemManagerMixin):
     def post(self, request, *args, **kwargs):
         self.object = problem = self.get_object()
         data_form = self.get_data_form(post=True)
-        valid_files = self.get_valid_files(data_form.instance, post=True)
-        data_form.zip_valid = valid_files is not False
+        valid_files = self.get_valid_files(data_form, post=True)
         cases_formset = self.get_case_formset(valid_files, post=True)
         if self.check_valid(data_form, cases_formset):
             data = data_form.save()
@@ -336,9 +343,14 @@ def problem_data_file(request, problem, path):
     if not object.is_editable_by(request.user):
         raise Http404()
 
-    problem_dir = problem_data_storage.path(problem)
-    if os.path.commonpath((problem_data_storage.path(os.path.join(problem, path)), problem_dir)) != problem_dir:
+    if not posixpath.normpath(problem + '/' + path).startswith(problem + '/'):
         raise Http404()
+
+    full_path = os.path.join(problem, path)
+
+    presigned = problem_data_storage.presigned_url(full_path)
+    if presigned:
+        return HttpResponseRedirect(presigned)
 
     response = HttpResponse()
 
@@ -348,7 +360,7 @@ def problem_data_file(request, problem, path):
         url_path = None
 
     try:
-        add_file_response(request, response, url_path, os.path.join(problem, path), problem_data_storage)
+        add_file_response(request, response, url_path, full_path, problem_data_storage)
     except IOError:
         raise Http404()
 

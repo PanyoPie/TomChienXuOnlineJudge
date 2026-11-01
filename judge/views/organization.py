@@ -10,7 +10,7 @@ from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, FilteredRelation, OuterRef, Q, Subquery, Sum
+from django.db.models import Count, Exists, FilteredRelation, OuterRef, Q, Subquery, Sum
 from django.db.models.expressions import F, Value
 from django.db.models.functions import Coalesce
 from django.forms import Form, modelformset_factory
@@ -227,7 +227,7 @@ class OrganizationUsers(QueryStringSortMixin, DiggPaginatorMixin, BaseOrganizati
     context_object_name = 'users'
 
     def get_queryset(self):
-        return self.object.members.filter(is_unlisted=False).order_by(self.order, 'id') \
+        return self.object.members.filter(is_unlisted=False).order_by(self.order, self.id_tiebreak) \
             .select_related('user', 'display_badge').defer('about', 'user_script', 'notes')
 
     def get_context_data(self, **kwargs):
@@ -255,7 +255,7 @@ def org_user_ranking_redirect(request, slug):
     org = get_object_or_404(Organization, slug=slug)
     rank = org.members.filter(is_unlisted=False, performance_points__gt=user.performance_points).count()
     rank += org.members.filter(
-        is_unlisted=False, performance_points__exact=user.performance_points, id__lt=user.id,
+        is_unlisted=False, performance_points__exact=user.performance_points, id__gt=user.id,
     ).count()
     page = rank // OrganizationUsers.paginate_by
     return HttpResponseRedirect('%s%s#!%s' % (reverse('organization_users', args=(org.slug,)),
@@ -297,6 +297,9 @@ class JoinOrganization(OrganizationMembershipChange):
 
 class LeaveOrganization(OrganizationMembershipChange):
     def handle(self, request, org, profile):
+        if request.official_contest_mode:
+            return generic_message(request, _('Leaving organization'),
+                                   _('You cannot leave an organization.'))
         if not profile.organizations.filter(id=org.id).exists():
             return generic_message(request, _('Leaving organization'), _('You are not in "%s".') % org.short_name)
         if org.is_admin(profile):
@@ -469,7 +472,6 @@ class CreateOrganization(PermissionRequiredMixin, TitleMixin, CreateView):
 
             self.object = org = form.save(commit=False)
             # slug is show in url
-            # short_name is show in ranking
             org.short_name = org.slug[:20]
             org.free_credit = org.monthly_free_credit_limit
             add_admin_to_group(form)
@@ -745,9 +747,7 @@ def get_organization_problem_filter(organization, user, profile):
 
     # Authors, curators, and testers should always have access, so OR at the very end.
     if profile is not None:
-        _filter |= Q(authors=profile)
-        _filter |= Q(curators=profile)
-        _filter |= Q(testers=profile)
+        _filter = Problem.q_add_author_curator_tester(_filter, profile)
 
     return _filter & Q(organization=organization)
 
@@ -785,9 +785,10 @@ class ProblemListOrganization(PrivateOrganizationMixin, ProblemList):
 
         tag_filter = Q()
         if tag_ids:
-            tag_filter |= Q(tags__id__in=tag_ids)
+            tag_filter |= Q(id__in=Problem.tags.through.objects.filter(organizationproblemtag__in=tag_ids)
+                            .values('problem_id'))
         if want_untagged:
-            tag_filter |= Q(tags__isnull=True)
+            tag_filter |= ~Exists(Problem.tags.through.objects.filter(problem=OuterRef('pk')))
         if tag_filter:
             _filter &= tag_filter
 

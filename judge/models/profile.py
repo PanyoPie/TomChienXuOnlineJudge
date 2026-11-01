@@ -499,15 +499,6 @@ class Profile(models.Model):
         return self.user != staff and not self.user.is_superuser and staff.has_perm('judge.ban_user')
 
     @cached_property
-    def can_tag_problems(self):
-        if self.allow_tagging:
-            if self.user.has_perm('judge.add_tagproblem'):
-                return True
-            if self.rating is not None and self.rating >= settings.VNOJ_TAG_PROBLEM_MIN_RATING:
-                return True
-        return False
-
-    @cached_property
     def resolved_ace_theme(self):
         if self.ace_theme != 'auto':
             return self.ace_theme
@@ -622,6 +613,13 @@ class Profile(models.Model):
     remove_contest.alters_data = True
 
     def update_contest(self):
+        if self.current_contest_id is None:
+            return
+        field = self._meta.get_field('current_contest')
+        if not field.is_cached(self):
+            # Fetch participation and contest in one query instead of two lazy loads.
+            self.current_contest = field.related_model.objects.select_related('contest') \
+                .filter(id=self.current_contest_id).first()
         contest = self.current_contest
         if contest is not None and (contest.ended or not contest.contest.is_accessible_by(self.user)):
             self.remove_contest()

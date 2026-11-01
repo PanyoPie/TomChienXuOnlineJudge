@@ -85,7 +85,7 @@ class ProfileAdmin(NoBatchDeleteMixin, VersionAdmin):
     fields = ('user', 'display_rank', 'connhen', 'display_connhen_balance', 'badges', 'display_badge', 'nameplates',
               'active_nameplate', 'banners', 'active_banner', 'avatar_frames', 'active_avatar_frame', 'about',
               'organizations', 'vnoj_points', 'timezone',
-              'language', 'ace_theme', 'math_engine', 'last_access', 'ip', 'mute', 'is_unlisted', 'allow_tagging',
+              'language', 'ace_theme', 'math_engine', 'last_access', 'ip', 'mute', 'is_unlisted',
               'notes', 'username_display_override', 'ban_reason', 'ban_expires_at', 'is_totp_enabled', 'ip_auth',
               'user_script', 'current_contest')
     readonly_fields = ('user', 'display_rank')

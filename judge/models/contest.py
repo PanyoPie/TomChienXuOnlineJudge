@@ -35,8 +35,7 @@ class MinValueOrNoneValidator(MinValueValidator):
 class ContestTag(models.Model):
     color_validator = RegexValidator('^#(?:[A-Fa-f0-9]{3}){1,2}$', _('Invalid colour.'))
 
-    name = models.CharField(max_length=20, verbose_name=_('tag name'), unique=True,
-                            validators=[RegexValidator(r'^[a-z-]+$', message=_('Lowercase letters and hyphens only.'))])
+    name = models.CharField(max_length=50, verbose_name=_('tag name'), unique=True)
     color = models.CharField(max_length=7, verbose_name=_('tag colour'), validators=[color_validator])
     description = models.TextField(verbose_name=_('tag description'), blank=True)
 
@@ -44,7 +43,7 @@ class ContestTag(models.Model):
         return self.name
 
     def get_absolute_url(self):
-        return reverse('contest_tag', args=[self.name])
+        return reverse('contest_tag', args=[self.pk])
 
     @property
     def text_color(self, cache={}):
@@ -111,7 +110,7 @@ class Contest(models.Model):
     scoreboard_visibility = models.CharField(verbose_name=_('scoreboard visibility'), default=SCOREBOARD_VISIBLE,
                                              help_text=_('Scoreboard visibility through the duration of the contest'),
                                              max_length=1, choices=SCOREBOARD_VISIBILITY)
-    scoreboard_cache_timeout = models.PositiveIntegerField(verbose_name=('scoreboard cache timeout'), default=0,
+    scoreboard_cache_timeout = models.PositiveIntegerField(verbose_name=('scoreboard cache timeout'), default=3,
                                                            help_text=_('How long should the scoreboard be cached. '
                                                                        'Set to 0 to disable caching.'))
     show_submission_list = models.BooleanField(default=False,
@@ -141,10 +140,10 @@ class Contest(models.Model):
                                                  related_name='private_contestants+')
     hide_problem_tags = models.BooleanField(verbose_name=_('hide problem tags'),
                                             help_text=_('Whether problem tags should be hidden by default.'),
-                                            default=False)
+                                            default=True)
     hide_problem_authors = models.BooleanField(verbose_name=_('hide problem authors'),
                                                help_text=_('Whether problem authors should be hidden by default.'),
-                                               default=False)
+                                               default=True)
     run_pretests_only = models.BooleanField(verbose_name=_('run pretests only'),
                                             help_text=_('Whether judges should grade pretests only, versus all '
                                                         'testcases. Commonly set during a contest, then unset '
@@ -442,8 +441,7 @@ class Contest(models.Model):
     def is_frozen(self):
         if self.frozen_last_minutes == 0:
             return False
-        if self.format.name == contest_format.ICPCContestFormat.name or \
-           self.format.name == contest_format.VNOJContestFormat.name:
+        if self.format.supports_frozen:
             # Keep frozen even if the contest is ended
             return self._now >= self.frozen_time
         return False
@@ -462,6 +460,10 @@ class Contest(models.Model):
                 raise self.Inaccessible()
             if self.is_private or self.is_organization_private:
                 raise self.PrivateContest()
+            return
+
+        # Public contests are accessible to everyone; skip the permission queries below.
+        if self.is_public_contest():
             return
 
         # If the user can view or edit all contests
@@ -528,6 +530,9 @@ class Contest(models.Model):
     def get_public_contests(cls):
         return cls.objects.filter(is_visible=True, is_organization_private=False, is_private=False) \
                           .defer('description').distinct()
+
+    def is_public_contest(self):
+        return self.is_visible and not self.is_private and not self.is_organization_private
 
     @classmethod
     def get_visible_contests(cls, user):
@@ -607,6 +612,7 @@ class Contest(models.Model):
             ('change_contest_visibility', _('Change contest visibility')),
             ('contest_problem_label', _('Edit contest problem label script')),
             ('lock_contest', _('Change lock status of contest')),
+            ('view_contest_balloons', _('View contest balloons')),
         )
         verbose_name = _('contest')
         verbose_name_plural = _('contests')

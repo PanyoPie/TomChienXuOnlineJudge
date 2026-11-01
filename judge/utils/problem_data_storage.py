@@ -1,19 +1,24 @@
+import json
 import os
 import re
+import zipfile
 
 import yaml
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
-from django.core.files.storage import FileSystemStorage, Storage
+from django.core.files.storage import Storage
 from django.urls import reverse
+
+from judge.utils.storages import ProblemDataS3Storage, ProblemFileSystemStorage, ProblemStorage
 
 
 class StorageManager:
     _instance = None
 
-    def __init__(self, backends: dict, default_name: str):
+    def __init__(self, backends: dict, default_name: str, metadata_dir: str = None):
         self._backends = backends
         self._default_name = default_name
+        self._metadata_dir = metadata_dir
 
     @classmethod
     def get_instance(cls) -> 'StorageManager':
@@ -39,6 +44,7 @@ class StorageManager:
 
         storages_conf = config.get('storages', {})
         default_name = config.get('default', '')
+        metadata_dir = config.get('metadata_dir', None)
 
         if not storages_conf:
             raise ImproperlyConfigured('Storage config must define at least one storage under "storages".')
@@ -49,26 +55,34 @@ class StorageManager:
 
         backends = {}
         for name, conf in storages_conf.items():
-            backend = conf.get('backend')
+            conf = dict(conf)
+            backend = conf.pop('backend', None)
             if backend == 'filesystem':
-                backends[name] = FileSystemStorage(location=conf['location'])
+                storage = ProblemFileSystemStorage(location=conf['location'])
+            elif backend == 's3':
+                storage = ProblemDataS3Storage(**conf)
             else:
                 raise ImproperlyConfigured(f'Unknown storage backend "{backend}" for storage "{name}".')
+            backends[name] = storage
 
-        return cls(backends, default_name)
+        return cls(backends, default_name, metadata_dir)
 
-    def get(self, name: str) -> Storage:
+    def get(self, name: str) -> ProblemStorage:
         try:
             return self._backends[name]
         except KeyError:
             raise ImproperlyConfigured(f'Storage backend "{name}" not found in config.')
 
-    def default(self) -> Storage:
+    def default(self) -> ProblemStorage:
         return self._backends[self._default_name]
 
     @property
     def default_name(self) -> str:
         return self._default_name
+
+    @property
+    def metadata_dir(self):
+        return self._metadata_dir
 
 
 if os.altsep:
@@ -79,14 +93,49 @@ else:
         return path.split(os.sep, 1)
 
 
-class ProblemDataStorage(Storage):
-    def _get_backend(self, name):
-        from judge.models.problem import Problem  # lazy import to avoid circular
-        code = split_path_first(name)[0]
+def get_visible_content(archive, filename):
+    if archive.getinfo(filename).file_size <= settings.VNOJ_TESTCASE_VISIBLE_LENGTH:
+        data = archive.read(filename)
+    else:
+        data = archive.open(filename).read(settings.VNOJ_TESTCASE_VISIBLE_LENGTH) + b'...'
+    return data.decode('utf-8', errors='ignore')
+
+
+def get_testcase_data(archive, case):
+    return {
+        'input': get_visible_content(archive, case.input_file),
+        'answer': get_visible_content(archive, case.output_file),
+    }
+
+
+def _read_testcases_data(problem, archive):
+    testcases_data = {}
+
+    # TODO:
+    # - Support manually managed problems
+    # - Support pretest
+    order = 0
+    for case in problem.cases.all().order_by('order'):
         try:
-            sid = Problem.objects.values_list('storage', flat=True).get(code=code)
+            if not case.input_file:
+                continue
+            order += 1
+            testcases_data[order] = get_testcase_data(archive, case)
         except Exception:
-            sid = ''
+            return {}
+
+    return testcases_data
+
+
+class ProblemDataStorage(Storage):
+    def _get_backend(self, path=None, sid=None) -> ProblemStorage:
+        if sid is None:
+            from judge.models.problem import Problem  # lazy import to avoid circular
+            code = split_path_first(path)[0]
+            try:
+                sid = Problem.objects.values_list('storage', flat=True).get(code=code)
+            except Exception:
+                sid = ''
         return StorageManager.get_instance().get(sid or StorageManager.get_instance().default_name)
 
     def url(self, name):
@@ -103,8 +152,6 @@ class ProblemDataStorage(Storage):
 
     def _save(self, name, content):
         backend = self._get_backend(name)
-        if backend.exists(name):
-            backend.delete(name)
         return backend._save(name, content)
 
     def exists(self, name):
@@ -123,5 +170,74 @@ class ProblemDataStorage(Storage):
         return ('judge.utils.problem_data.ProblemDataStorage', [], {})
 
     def rename(self, old, new):
-        backend = self._get_backend(old)
-        os.rename(backend.path(old), backend.path(new))
+        backend = self._get_backend(new)
+        return backend.rename_folder(old, new)
+
+    def delete_problem(self, problem):
+        self.invalidate_problem_metadata(problem)
+        # must explicitly pass the problem's storage because the problem is
+        # no longer in the database at this moment
+        backend = self._get_backend(sid=problem.storage)
+        return backend.rm_dir(problem.code)
+
+    def presigned_url(self, name, **kwargs):
+        backend = self._get_backend(name)
+        if hasattr(backend, 'presigned_url'):
+            return backend.presigned_url(name, **kwargs)
+        return None
+
+    def _build_metadata(self, problem):
+        from judge.models import ProblemData
+
+        metadata = {'files': [], 'testcases': {}}
+        try:
+            data = problem.data_files
+        except ProblemData.DoesNotExist:
+            return metadata
+        if not data.zipfile or not self.exists(data.zipfile.name):
+            return metadata
+
+        try:
+            with zipfile.ZipFile(self.open(data.zipfile.name)) as archive:
+                metadata['files'] = [f for f in archive.namelist() if not f.endswith('/')]
+                metadata['testcases'] = _read_testcases_data(problem, archive)
+        except Exception:  # ZipFile could throw a lot of different errors
+            pass
+        return metadata
+
+    def _get_metadata_path(self, problem):
+        metadata_dir = StorageManager.get_instance().metadata_dir
+        if not metadata_dir:
+            return None
+        return os.path.join(metadata_dir, f'{problem.code}_metadata.json')
+
+    def get_problem_metadata(self, problem):
+        path = self._get_metadata_path(problem)
+        if path is None:
+            return self._build_metadata(problem)
+
+        try:
+            with open(path) as f:
+                metadata = json.load(f)
+            # we expect integers as testcase keys
+            metadata['testcases'] = {int(k): v for k, v in metadata['testcases'].items()}
+            return metadata
+        except (OSError, ValueError, KeyError, AttributeError):
+            pass
+
+        metadata = self._build_metadata(problem)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp_path = '%s.%d.tmp' % (path, os.getpid())
+        with open(tmp_path, 'w') as f:
+            json.dump(metadata, f)
+        os.replace(tmp_path, path)
+        return metadata
+
+    def invalidate_problem_metadata(self, problem):
+        path = self._get_metadata_path(problem)
+        if path is None:
+            return
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass

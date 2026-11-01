@@ -12,11 +12,11 @@ from django.contrib.auth.context_processors import PermWrapper
 from django.contrib.auth.mixins import LoginRequiredMixin, PermissionRequiredMixin
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models import BooleanField, Case, Count, F, FloatField, IntegerField, Max, Min, OuterRef, Q, Subquery, \
     Sum, Value, When
 from django.db.models.expressions import CombinedExpression
-from django.db.models.query import Prefetch
+from django.db.models.functions import Coalesce
 from django.http import Http404, HttpResponse, HttpResponseForbidden, HttpResponseRedirect, JsonResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import date as date_filter, floatformat
@@ -43,20 +43,22 @@ from judge.forms import ContestAnnouncementForm, ContestCloneForm, ContestDownlo
 from judge.models import Contest, ContestAnnouncement, ContestMoss, ContestParticipation, ContestProblem, \
     ContestSubmission, ContestTag, Language, Organization, Problem, ProblemClarification, Profile, Solution, Submission
 from judge.ratings import RATING_CLASS, RATING_LEVELS, RATING_VALUES
-from judge.tasks import on_new_contest, prepare_contest_data, rescore_problem, run_moss
+from judge.tasks import on_new_contest, prepare_contest_data, rescore_contest, rescore_problem, run_moss
 from judge.utils.celery import redirect_to_task_status, task_status_by_id, task_status_url_by_id
 from judge.utils.cms import parse_csv_ranking
 from judge.utils.infinite_paginator import InfinitePaginationMixin
 from judge.utils.opengraph import generate_opengraph
 from judge.utils.problems import _get_result_data, user_attempted_ids, user_completed_ids
+from judge.utils.raw_sql import use_straight_join
 from judge.utils.stats import get_bar_chart, get_pie_chart, get_stacked_bar_chart
 from judge.utils.views import SingleObjectFormView, TitleMixin, \
     add_file_response, generic_message, paginate_query_context
+from judge.views.submission import submission_related
 
 __all__ = ['ContestList', 'ContestDetail', 'ContestRanking', 'ContestJoin', 'ContestLeave', 'ContestCalendar',
            'ContestClone', 'ContestStats', 'ContestMossView', 'ContestMossDelete',
-           'ContestParticipationDisqualify',
-           'ContestProblemMakePublic']
+           'ContestBalloons', 'ContestParticipationDisqualify',
+           'ContestProblemMakePublic', 'ContestProblemSetSource']
 
 
 def _find_contest(request, key, private_check=True):
@@ -109,7 +111,11 @@ class ContestList(InfinitePaginationMixin, TitleMixin, ContestListMixin, ListVie
 
     def get_queryset(self):
         self.search_query = None
-        query_set = self._get_queryset().order_by('-end_time', 'key').filter(end_time__lt=self._now)
+        tag = self.request.GET.get('tag', '')
+        self.selected_tag = int(tag) if tag.isdigit() else None
+        query_set = self._get_queryset().order_by('-end_time', '-key').filter(end_time__lt=self._now)
+        if self.selected_tag:
+            query_set = query_set.filter(tags__id=self.selected_tag)
         if 'search' in self.request.GET:
             self.search_query = search_query = ' '.join(self.request.GET.getlist('search')).strip()
             if search_query:
@@ -153,6 +159,8 @@ class ContestList(InfinitePaginationMixin, TitleMixin, ContestListMixin, ListVie
         context['first_page_href'] = '.'
         context['page_suffix'] = '#past-contests'
         context['search_query'] = self.search_query
+        context['selected_tag'] = self.selected_tag
+        context['contest_tags'] = ContestTag.objects.order_by('name')
         context.update(paginate_query_context(self.request))
         return context
 
@@ -431,7 +439,7 @@ class ContestClone(ContestMixin, PermissionRequiredMixin, TitleMixin, SingleObje
         organization = contest.organization
         private_contestants = list(contest.private_contestants.all())
         view_contest_scoreboard = list(contest.view_contest_scoreboard.all())
-        contest_problems = list(contest.contest_problems.all())
+        contest_problems = list(contest.contest_problems.all()) if form.cleaned_data['copy_problems'] else []
         old_key = contest.key
 
         contest.pk = None
@@ -820,28 +828,32 @@ class ContestStats(TitleMixin, ContestMixin, DetailView):
         return super().dispatch(request, *args, **kwargs)
 
 
+def _submission_count():
+    # this is faster than Count('submission') due to JOIN + GROUP BY doesn't take
+    # advantage of the index.
+    return Coalesce(Subquery(
+        ContestSubmission.objects.filter(participation=OuterRef('pk')).order_by()
+        .values('participation').annotate(c=Count('id')).values('c'),
+    ), 0)
+
+
 def base_contest_ranking_queryset(contest):
     return contest.users.filter(virtual__gt=ContestParticipation.SPECTATE) \
-        .prefetch_related(Prefetch('user__organizations',
-                                   queryset=Organization.objects.filter(is_unlisted=False))) \
-        .annotate(submission_count=Count('submission')) \
+        .annotate(submission_count=_submission_count()) \
         .order_by('is_disqualified', '-score', 'cumtime', 'tiebreaker', '-submission_count')
 
 
 def base_contest_frozen_ranking_queryset(contest):
     return contest.users.filter(virtual__gt=ContestParticipation.SPECTATE) \
-        .prefetch_related(Prefetch('user__organizations',
-                                   queryset=Organization.objects.filter(is_unlisted=False))) \
-        .annotate(submission_count=Count('submission')) \
+        .annotate(submission_count=_submission_count()) \
         .order_by('is_disqualified', '-frozen_score', 'frozen_cumtime', 'frozen_tiebreaker', '-submission_count')
 
 
-def _serialize_user(row, user_url_tpl, org_url_tpl):
+def _serialize_user(row, user_url_tpl, org_url_tpl, orgs):
     """Serialize the user/profile portion of a participation row into a JSON-safe dict."""
     username = row['user__user__username']
     display_name = row['user__username_display_override'] or username
-    org_short_name = row['_org_short_name']
-    org_slug = row['_org_slug']
+    org_name, org_slug, org_logo = orgs.get(row['_org_id'], (None, None, None))
     badge_mini = row['_badge_mini']
     badge_name = row['_badge_name']
     active_banner_class_name = row['_active_banner_class_name'] or ''
@@ -856,9 +868,10 @@ def _serialize_user(row, user_url_tpl, org_url_tpl):
         ])).strip(),
         'url': user_url_tpl.replace('__USERNAME__', username),
         'organization': {
-            'short_name': org_short_name,
+            'name': org_name,
             'url': org_url_tpl.replace('__SLUG__', org_slug),
-        } if org_short_name else None,
+            'logo': org_logo or None,
+        } if org_name else None,
         'badge': {
             'mini': badge_mini,
             'name': badge_name,
@@ -882,14 +895,14 @@ def make_contest_ranking_json(contest, problems, queryset, frozen=False):
     _user_url_tpl = reverse('user_page', args=['__USERNAME__'])
     _org_url_tpl = reverse('organization_home', args=['__SLUG__'])
 
-    # Subqueries for the user's first organisation (replicates Profile.organization).
+    # The user's first organisation (replicates Profile.organization). One subquery for the id,
+    # then a single lookup of the distinct orgs.
     _org_qs = Organization.objects.filter(
         member=OuterRef('user'), is_unlisted=False,
-    ).order_by('name')
+    ).order_by('name', 'id')
 
     queryset = queryset.annotate(
-        _org_short_name=Subquery(_org_qs.values('short_name')[:1]),
-        _org_slug=Subquery(_org_qs.values('slug')[:1]),
+        _org_id=Subquery(_org_qs.values('id')[:1]),
         _badge_mini=F('user__display_badge__mini'),
         _badge_name=F('user__display_badge__name'),
         _active_banner_class_name=F('user__active_banner__class_name'),
@@ -901,11 +914,17 @@ def make_contest_ranking_json(contest, problems, queryset, frozen=False):
         'user__username_display_override',
         'user__user__username', 'user__user__first_name',
         'rating__rating',
-        '_org_short_name', '_org_slug', '_badge_mini', '_badge_name', '_active_banner_class_name',
+        '_org_id', '_badge_mini', '_badge_name',
+        '_active_banner_class_name',
     )
 
+    rows = list(queryset)
+    org_ids = {row['_org_id'] for row in rows} - {None}
+    orgs = {pk: rest for pk, *rest in Organization.objects.filter(id__in=org_ids)
+            .values_list('id', 'name', 'slug', 'logo_override_image')} if org_ids else {}
+
     participations_data = []
-    for row in queryset:
+    for row in rows:
         participations_data.append({
             'id': row['id'],
             'score': float(row['frozen_score'] if frozen else row['score']),
@@ -914,7 +933,7 @@ def make_contest_ranking_json(contest, problems, queryset, frozen=False):
             'is_disqualified': row['is_disqualified'],
             'virtual': row['virtual'],
             'rating': row['rating__rating'],
-            'user': _serialize_user(row, _user_url_tpl, _org_url_tpl),
+            'user': _serialize_user(row, _user_url_tpl, _org_url_tpl, orgs),
             'format_data': _serialize_format_data(contest, problems, row['format_data'], frozen),
         })
     return participations_data
@@ -1039,8 +1058,15 @@ class ContestRanking(ContestRankingBase):
             (self.request.user.is_authenticated and not self.object.can_see_full_scoreboard(self.request.user))
         )
 
+    @cached_property
+    def can_show_virtual(self):
+        contest = self.object
+        return contest.ended and not contest.disallow_virtual
+
     def _resolve_show_virtual(self):
-        if 'show_virtual' in self.request.GET:
+        if not self.can_show_virtual:
+            self.show_virtual = False
+        elif 'show_virtual' in self.request.GET:
             self.show_virtual = self.request.session['show_virtual'] = \
                 self.request.GET.get('show_virtual').lower() == 'true'
         else:
@@ -1148,6 +1174,7 @@ class ContestRanking(ContestRankingBase):
                 **data['contest'],
                 'replay_url': reverse('contest_replay_data', args=[contest.key, contest.replay_version]),
                 'replay_duration': int((contest.end_time - contest.start_time).total_seconds()),
+                'supports_frozen': contest.format.supports_frozen,
             },
         }
 
@@ -1164,13 +1191,16 @@ class ContestRanking(ContestRankingBase):
         context = super().get_context_data(**kwargs)
         context['has_rating'] = self.object.ratings.exists()
         context['show_virtual'] = self.show_virtual
+        context['can_show_virtual'] = self.can_show_virtual
         context['has_ghosts'] = self.object.csv_ranking == Contest.HAS_GHOST_PARTICIPATION and self.object.can_replay
         context['is_frozen'] = self.is_frozen
         context['cache_timeout'] = 0 if self.bypass_cache_ranking else self.object.scoreboard_cache_timeout
         context['can_see_full_submission_list'] = self.object.can_see_full_submission_list(self.request.user)
-        context['ranking_json'] = json.dumps(
-            self._inject_replay_url(self.get_cached_json_ranking_data()),
-        ).translate(_json_script_escapes)
+        ranking_json = json.dumps(self._inject_replay_url(self.get_cached_json_ranking_data()))
+        # Same as ranking_json.translate(_json_script_escapes), but much much faster
+        for char, escaped in _json_script_escapes.items():
+            ranking_json = ranking_json.replace(chr(char), escaped)
+        context['ranking_json'] = ranking_json
         return context
 
 
@@ -1251,6 +1281,47 @@ class ContestOfficialRanking(ContestRankingBase):
             return redirect(self.object.csv_ranking)
 
         return super().get(request, *args, **kwargs)
+
+
+class ContestBalloons(ContestMixin, TitleMixin, DetailView):
+    template_name = 'contest/balloons.html'
+
+    def get_title(self):
+        return self.object.name
+
+    def get_accepted_submissions(self):
+        queryset = Submission.objects.all()
+        use_straight_join(queryset)
+        queryset = queryset.filter(contest_object=self.object, result='AC', date__lt=self.object.frozen_time)
+        queryset = submission_related(queryset).order_by('judged_date')
+
+        # We only consider the first AC submission of each team in each problem
+        # I don't really want to right a raw SQL query to do that so i do it here instead
+        accepted_problems = set()
+        submissions = []
+
+        for submission in queryset:
+            key = (submission.user.user.username, submission.problem.id)
+            if key in accepted_problems:
+                continue
+            submissions.append(submission)
+            accepted_problems.add(key)
+
+        return submissions
+
+    def get_context_data(self, **kwargs):
+        context = super(ContestBalloons, self).get_context_data(**kwargs)
+        context['balloons_done'] = max(0, int(self.request.GET.get('balloons_done', 0)) - 1)
+        context['accept_submissions'] = self.get_accepted_submissions()[context['balloons_done']:]
+        context['color_map'] = settings.VNOJ_BALLOON_COLORS
+        return context
+
+    def dispatch(self, request, *args, **kwargs):
+        self.object = self.get_object()
+        if self.can_edit or request.user.has_perm('judge.view_contest_balloons'):
+            return super().dispatch(request, *args, **kwargs)
+        else:
+            return HttpResponseForbidden()
 
 
 class ContestParticipationDisqualify(ContestMixin, SingleObjectMixin, View):
@@ -1414,7 +1485,6 @@ class ContestMossDelete(ContestMossMixin, SingleObjectMixin, View):
 
 class ContestTagDetailAjax(DetailView):
     model = ContestTag
-    slug_field = slug_url_kwarg = 'name'
     context_object_name = 'tag'
     template_name = 'contest/tag-ajax.html'
 
@@ -1461,9 +1531,12 @@ class CreateContest(PermissionRequiredMixin, TitleMixin, CreateView):
 
     def post(self, request, *args, **kwargs):
         self.object = None
-        form = ContestForm(request.POST or None)
+        form = self.get_form()
         form_set = self.get_contest_problem_formset()
         if form.is_valid() and form_set.is_valid():
+            if settings.VNOJ_OFFICIAL_CONTEST_MODE:
+                form.instance.push_announcements = True
+                form.instance.disallow_virtual = True
             with revisions.create_revision(atomic=True):
                 self.save_contest_form(form)
                 for problem in form_set.save(commit=False):
@@ -1543,9 +1616,23 @@ class EditContest(ContestMixin, LoginRequiredMixin, TitleMixin, UpdateView):
                 revisions.set_comment(_('Edited from site'))
                 revisions.set_user(self.request.user)
 
+                if any(f in form.changed_data for f in ('frozen_last_minutes', 'format_name')):
+                    transaction.on_commit(rescore_contest.s(self.object.key).delay)
+
             return HttpResponseRedirect(self.get_success_url())
         else:
             return self.render_to_response(self.get_context_data(object=self.object))
+
+
+class ContestDelete(LoginRequiredMixin, ContestMixin, SingleObjectMixin, View):
+    def post(self, request, *args, **kwargs):
+        contest = self.get_object()
+        if not contest.is_editable_by(request.user):
+            raise PermissionDenied(_('You are not allowed to delete this contest.'))
+        if contest.ratings.exists():
+            raise PermissionDenied(_('Rated contests cannot be deleted.'))
+        contest.delete()
+        return HttpResponseRedirect(reverse('contest_list'))
 
 
 class ContestDataMixin(ContestMixin, LoginRequiredMixin):
@@ -1687,4 +1774,20 @@ class ContestProblemMakePublic(LoginRequiredMixin, ContestMixin, SingleObjectMix
             if is_editable:
                 Solution.objects.filter(problem=problem, is_public=False).update(is_public=True, publish_on=now)
 
+        return HttpResponseRedirect(reverse('contest_view', args=(contest.key,)))
+
+
+class ContestProblemSetSource(LoginRequiredMixin, ContestMixin, SingleObjectMixin, View):
+    def dispatch(self, request, *args, **kwargs):
+        if request.method != 'POST':
+            return HttpResponseForbidden()
+
+        return super(ContestProblemSetSource, self).dispatch(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        if not request.user.is_superuser:
+            raise PermissionDenied()
+
+        contest = self.get_object()
+        Problem.objects.filter(contests__contest=contest, source='').update(source='c:%s' % contest.key)
         return HttpResponseRedirect(reverse('contest_view', args=(contest.key,)))
