@@ -330,7 +330,7 @@
 
         <span id="user-links">
             {% if TOMCHIENXU_GLOBALLY_DISPLAY_CONNHEN_BALANCE and request.user.is_authenticated and request.user.profile.display_connhen_balance %}
-            <span style="margin-right: 5px;">
+            <span style="margin-right: 15px;">
                 <img
                         src="{{ static('icons/connhen.webp') }}"
                         alt="Connhen"
@@ -341,49 +341,15 @@
                     <span style="color: white; margin-left: 2px;">{{ request.profile.connhen }}</span>
             </span>
             {% endif %}
-            <ul>
-                <li>
-                    {% if request.user.is_superuser %}
-                        <a href="{{ url('misc_config') }}" style="margin-right: 5px;">
-                    {% else %}
-                        <a href="javascript:void(0)" style="margin-right: 5px;">
-                    {% endif %}
-                        <span title="{{ _('Settings') }}">
-                            <i class="fa fa-gear" style="color: rgb(200,200,200); font-size: 1.15em"></i>
-                        </span>
-                    </a>
-                    <ul class="settings-popup" style="min-width: 210px; right: 0; left: auto;">
-                        <li>
-                            <div class="nav-settings-row">
-                                <span class="nav-settings-lbl">{{ _('Theme') }}</span>
-                                <span class="nav-seg">
-                                    <span onclick="set_theme('light')" class="nav-seg-btn{% if SITE_THEME_NAME != 'dark' %} active{% endif %}"><i class="fa fa-sun-o"></i></span>
-                                    <span onclick="set_theme('dark')" class="nav-seg-btn{% if SITE_THEME_NAME == 'dark' %} active{% endif %}"><i class="fa fa-moon-o"></i></span>
-                                </span>
-                            </div>
-                        </li>
-                        <li>
-                            <div class="nav-settings-row">
-                                <span class="nav-settings-lbl">{{ _('Language') }}</span>
-                                <span class="nav-seg">
-                                    <span onclick="submmit_language('vi')" class="nav-seg-btn{% if LANGUAGE_CODE == 'vi' %} active{% endif %}">VI</span>
-                                    <span onclick="submmit_language('en')" class="nav-seg-btn{% if LANGUAGE_CODE == 'en' %} active{% endif %}">EN</span>
-                                </span>
-                            </div>
-                        </li>
-                    </ul>
-                </li>
-            </ul>
+
+            {% if misc_config.discord_invite_link %}
+                <a style="padding-right: 10px; padding-bottom: 2px;" href="{{ misc_config.discord_invite_link }}" target="_blank" rel="noopener noreferrer">
+                    <img src="{{ static('icons/discord.svg') }}" style="width: 1.15em; height: 1.15em; vertical-align: middle;">
+                </a>
+            {% endif %}
+
             {% if request.user.is_authenticated %}
                 <a id="report-issue" href=
-    
-                {% if misc_config.discord_invite_link %}
-                    <a style="padding-right: 10px; padding-bottom: 2px;" href="{{ misc_config.discord_invite_link }}" target="_blank" rel="noopener noreferrer">
-                        <img src="{{ static('icons/discord.svg') }}" style="width: 1.15em; height: 1.15em; vertical-align: middle;">
-                    </a>
-                {% endif %}
-
-                <a href=
                     {% if request.resolver_match.view_name == "problem_detail" and problem %}
                         "{{ url('new_problem_ticket', problem.code) }}"
                     {% else %}
@@ -394,6 +360,7 @@
                     <span class="hide-on-small">{{ _('Report an issue') }}</span>
                 </a>
             {% endif %}
+
             {% if request.user.is_superuser %}
                 <a href="{{ url('misc_config') }}" style="margin-right: 5px;">
                     <span title="{{ _('Site settings') }}">
