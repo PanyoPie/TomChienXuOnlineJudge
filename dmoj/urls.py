@@ -264,6 +264,8 @@ urlpatterns = [
              name='contest_problems_make_public'),
         path('/set_problems_source', contests.ContestProblemSetSource.as_view(),
              name='contest_problems_set_source'),
+        path('/set_problems_source_forced', contests.ContestProblemSetSourceForced.as_view(),
+             name='contest_problems_set_source_forced'),
 
         path('/rank/<str:problem>/',
              paged_list_view(ranked_submission.ContestRankedSubmission, 'contest_ranked_submissions')),

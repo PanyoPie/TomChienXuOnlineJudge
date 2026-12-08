@@ -42,7 +42,7 @@
 {% endblock %}
 
 {% block body %}
-    <div id="banner">
+    <div id="banner" style="margin-bottom: 10px;">
         <a href="https://www.timeanddate.com/worldclock/fixedtime.html?msg={{ contest.name|urlquote('') }}&amp;iso=
                 {{- (contest.start_time if contest.start_time >= now else contest.end_time)|utc|date('Y-m-d\TH:i:s') }}" class="date">
             {%- if is_in_contest and not request.participation.live -%}
@@ -188,12 +188,12 @@
     </div>
 
     {% if is_in_contest or contest.ended or request.user.is_superuser or is_editor or is_tester %}
-        <div class="contest-problems">
+        <div class="contest-problems" style="margin-bottom: 10px;">
             <h2 style="margin-bottom: 0.2em; float:left;"><i class="fa fa-fw fa-question-circle"></i>{{ _('Problems') }} </h2>
             {% if can_edit %}
                 <form method="post" action="{{ url('contest_problems_make_public', contest.key) }}" style="display: inline; float:right; margin-left: 10px;">
                     {% csrf_token %}
-                    <button type="submit" style="margin-top: 0.35em;" class="button" onclick="return confirm('{{ _('Are you sure you want to make all problems in this contest public?') }}');">
+                    <button type="submit" class="button" onclick="return confirm('{{ _('Are you sure you want to make all problems in this contest public?') }}');">
                         <i class="fa fa-unlock"></i> {{ _('Make All Problems Public') }}
                     </button>
                 </form>
@@ -205,9 +205,15 @@
                         <i class="fa fa-link"></i> {{ _('Set Problems Source') }}
                     </button>
                 </form>
+                <form method="post" action="{{ url('contest_problems_set_source_forced', contest.key) }}" style="display: inline; float:right; margin-left: 10px;">
+                    {% csrf_token %}
+                    <button type="submit" class="button" onclick="return confirm('{{ _('Set this contest as the source of all problems whether they have a source or not?') }}');">
+                        <i class="fa fa-link"></i> {{ _('Set Problems Source (Forced)') }}
+                    </button>
+                </form>
             {% endif %}
             {% if can_edit and can_download_data %}
-                <a class="button" style="margin-top: 0.35em; float:right" href="{{ url('contest_prepare_data', contest.key) }}">{{ _('Download data') }}</a>
+                <a class="button" style="float:right" href="{{ url('contest_prepare_data', contest.key) }}">{{ _('Download data') }}</a>
             {% endif %}
             <table class="table striped">
                 <thead>

@@ -58,7 +58,7 @@ from judge.views.submission import submission_related
 __all__ = ['ContestList', 'ContestDetail', 'ContestRanking', 'ContestJoin', 'ContestLeave', 'ContestCalendar',
            'ContestClone', 'ContestStats', 'ContestMossView', 'ContestMossDelete',
            'ContestBalloons', 'ContestParticipationDisqualify',
-           'ContestProblemMakePublic', 'ContestProblemSetSource']
+           'ContestProblemMakePublic', 'ContestProblemSetSource', 'ContestProblemSetSourceForced']
 
 
 def _find_contest(request, key, private_check=True):
@@ -1790,4 +1790,20 @@ class ContestProblemSetSource(LoginRequiredMixin, ContestMixin, SingleObjectMixi
 
         contest = self.get_object()
         Problem.objects.filter(contests__contest=contest, source='').update(source='c:%s' % contest.key)
+        return HttpResponseRedirect(reverse('contest_view', args=(contest.key,)))
+
+
+class ContestProblemSetSourceForced(LoginRequiredMixin, ContestMixin, SingleObjectMixin, View):
+    def dispatch(self, request, *args, **kwargs):
+        if request.method != 'POST':
+            return HttpResponseForbidden()
+
+        return super(ContestProblemSetSourceForced, self).dispatch(request, *args, **kwargs)
+
+    def post(self, request, *args, **kwargs):
+        if not request.user.is_superuser:
+            raise PermissionDenied()
+
+        contest = self.get_object()
+        Problem.objects.filter(contests__contest=contest).update(source='c:%s' % contest.key)
         return HttpResponseRedirect(reverse('contest_view', args=(contest.key,)))
