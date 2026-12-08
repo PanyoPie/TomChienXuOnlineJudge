@@ -138,6 +138,10 @@ VNOJ_COMMENT_RATE_LIMIT_WINDOW = datetime.timedelta(seconds=600)
 
 VNOJ_TESTCASE_VISIBLE_LENGTH = 60
 
+# If True, the contest problem picker searches every visible problem (single search box)
+# instead of splitting into organization/private/public tabs.
+CROSS_ORGANIZATION_PROBLEM_SELECTION = False
+
 VNOJ_SHOULD_BAN_FOR_CHEATING_IN_CONTESTS = False
 VNOJ_CONTEST_CHEATING_BAN_MESSAGE = 'Banned for multiple cheating offenses during contests'
 VNOJ_MAX_DISQUALIFICATIONS_BEFORE_BANNING = 3
@@ -227,7 +231,8 @@ DMOJ_PROBLEM_MIN_TIME_LIMIT = 0.01  # seconds
 DMOJ_PROBLEM_MAX_TIME_LIMIT = 60  # seconds
 DMOJ_PROBLEM_MIN_MEMORY_LIMIT = 0  # kilobytes
 DMOJ_PROBLEM_MAX_MEMORY_LIMIT = 1048576  # kilobytes
-DMOJ_PROBLEM_MIN_PROBLEM_POINTS = 0
+DMOJ_PROBLEM_MIN_PROBLEM_POINTS = 0.01
+DMOJ_PROBLEM_MAX_PROBLEM_POINTS = 2
 DMOJ_PROBLEM_HOT_PROBLEM_COUNT = 7
 
 # Grace period before a soft-deleted problem is permanently removed

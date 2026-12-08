@@ -25,7 +25,7 @@ from judge.contest_format import formats as contest_formats
 from judge.models import BlogPost, Contest, ContestAnnouncement, ContestParticipation, ContestProblem, Language, \
     LanguageLimit, Organization, OrganizationProblemTag, Problem, Profile, Solution, Submission, WebAuthnCredential
 from judge.utils.subscription import newsletter_id
-from judge.widgets import AceWidget, HeavySelect2MultipleWidget, HeavySelect2Widget, MartorWidget, \
+from judge.widgets import AceWidget, HeavySelect2MultipleWidget, MartorWidget, \
     Select2MultipleWidget, Select2Widget
 
 TOTP_CODE_LENGTH = 6
@@ -269,7 +269,7 @@ class ProblemEditForm(ModelForm):
             'code': _('Problem code, e.g: voi19_post'),
             'name': _('The full name of the problem, '
                       'as shown in the problem list. For example: VOI19 - A cong B'),
-            'points': _('Points awarded for problem completion. From 0 to 2. '
+            'points': _('Points awarded for problem completion. From 0.01 to 2. '
                         'You can approximate: 0.5 is as hard as Problem 1 of VOI; 1 = Problem 2 of VOI; '
                         '1.5 = Problem 3 of VOI.'),
         }
@@ -440,7 +440,7 @@ class ProblemSubmitForm(ModelForm):
         super(ProblemSubmitForm, self).__init__(*args, **kwargs)
         self.fields['language'].empty_label = None
         self.fields['language'].label_from_instance = attrgetter('display_name')
-        self.fields['language'].queryset = Language.objects.filter(judges__online=True).distinct()
+        self.fields['language'].queryset = Language.objects.filter(judges__online=True, is_disabled=False).distinct()
 
         if judge_choices:
             self.fields['judge'].widget = Select2Widget(
@@ -750,10 +750,6 @@ class ProposeContestProblemForm(ModelForm):
         fields = (
             'problem', 'points', 'order', 'max_submissions',
         )
-
-        widgets = {
-            'problem': HeavySelect2Widget(data_view='problem_select2', attrs={'style': 'width: 100%'}),
-        }
 
         error_messages = {
             'problem': {'invalid_choice': _('No such problem.')},
