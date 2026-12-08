@@ -357,7 +357,7 @@ else:
 
     WPADMIN = {
         'admin': {
-            'title': 'DMOJ Admin',
+            'title': 'TomChienXuOJ Admin',
             'menu': {
                 'top': 'wpadmin.menu.menus.BasicTopMenu',
                 'left': 'wpadmin.menu.custom.CustomModelLeftMenuWithDashboard',
@@ -393,10 +393,18 @@ else:
                     'model': 'auth.User',
                     'icon': 'fa-user',
                     'children': [
-                        'judge.Profile',
-                        'judge.Badge',
                         'auth.Group',
                         'registration.RegistrationProfile',
+                    ],
+                },
+                {
+                    'model': 'judge.Profile',
+                    'icon': 'fa-trophy',
+                    'children': [
+                        'judge.Badge',
+                        'judge.Nameplate',
+                        'judge.Banner',
+                        'judge.AvatarFrame',
                     ],
                 },
                 {
